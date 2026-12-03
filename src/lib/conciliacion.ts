@@ -298,6 +298,7 @@ export function memoEsGastoFinancieroBancario(memo: string | null | undefined): 
  */
 export const ALIAS_PROVEEDOR_MEMO: Record<string, string> = {
   "SALVATORE DELFINO": "Di-vino",
+  "MIKE LARAMBURU": "Importadora Iregua C.A.",
 };
 
 /** Normaliza un nombre para comparar sin importar guiones/espacios/tildes. */
@@ -322,14 +323,29 @@ export function proveedorAliasDeMemo(memo: string | null | undefined): string | 
   return null;
 }
 
-/** Busca en una lista de terceros el que coincide (de forma laxa) con el nombre dado. */
+/**
+ * Busca en una lista de terceros el que coincide (de forma laxa) con el
+ * nombre dado. Antes exigía igualdad exacta del nombre completo -- bastaba
+ * con que el alias no tuviera la razón social legal completa y exacta (con
+ * "C.A.", sufijos, puntuación, etc.) para que el match fallara en silencio
+ * y la fila importara sin proveedor asociado. Ahora alcanza con que uno de
+ * los dos nombres esté contenido en el otro, en cualquier dirección, así
+ * que tanto un alias corto ("Di-vino") contra una razón social larga
+ * ("DISTRIBUIDORA DI-VINO, C.A.") como uno igual de largo que el real
+ * siguen encontrando la coincidencia.
+ */
 export function buscarTerceroPorNombre<T extends { nombre: string }>(
   nombre: string,
   terceros: T[],
 ): T | null {
   const clave = normalizarNombreCompacto(nombre);
   if (!clave) return null;
-  return terceros.find((t) => normalizarNombreCompacto(t.nombre) === clave) ?? null;
+  return (
+    terceros.find((t) => {
+      const otro = normalizarNombreCompacto(t.nombre);
+      return otro.length > 0 && (otro.includes(clave) || clave.includes(otro));
+    }) ?? null
+  );
 }
 
 // ─────────────────────────────────────────────────────────────
