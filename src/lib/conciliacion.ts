@@ -358,6 +358,10 @@ export type HistorialConciliacion = {
   tercero_id: string | null;
   estado: string | null;
   transaccion_factura_id: string | null;
+  /** Cuenta contable con la que quedó registrado ese movimiento -- se usa
+   * para sugerir la misma cuenta la próxima vez que aparezca un movimiento
+   * del mismo proveedor, sin obligar a escogerla a mano. */
+  cuenta_codigo?: string | null;
 };
 
 /** Mínimo de movimientos confirmados como "gasto directo" que debe tener un
@@ -405,6 +409,41 @@ export function calcularProveedoresSiempreStandAlone(
     if (agg.pareadoAFactura === 0 && agg.otroEstado === 0 && agg.gastoDirecto >= umbral) {
       resultado.add(terceroId);
     }
+  }
+  return resultado;
+}
+
+/**
+ * Para cada proveedor, la cuenta contable que más se repite entre sus
+ * movimientos ya confirmados como "gasto directo" (nunca pareados a una
+ * factura). Pensada para usarse junto con calcularProveedoresSiempreStandAlone:
+ * una vez que la data dice que un proveedor SIEMPRE termina como stand-alone,
+ * esto dice con qué cuenta -- para poder sugerirla de una vez al importar un
+ * movimiento nuevo de ese mismo proveedor, en vez de dejar la fila "Sin
+ * cuenta contable" esperando que alguien la complete a mano antes de poder
+ * marcarla como stand-alone.
+ */
+export function cuentaFrecuentePorProveedor(
+  historial: HistorialConciliacion[],
+): Map<string, string> {
+  const conteos = new Map<string, Map<string, number>>();
+  for (const h of historial) {
+    if (!h.tercero_id || !h.cuenta_codigo || h.transaccion_factura_id || h.estado !== "gasto_directo") continue;
+    const porCuenta = conteos.get(h.tercero_id) ?? new Map<string, number>();
+    porCuenta.set(h.cuenta_codigo, (porCuenta.get(h.cuenta_codigo) ?? 0) + 1);
+    conteos.set(h.tercero_id, porCuenta);
+  }
+  const resultado = new Map<string, string>();
+  for (const [terceroId, porCuenta] of conteos) {
+    let mejorCuenta: string | null = null;
+    let mejorConteo = 0;
+    for (const [cuenta, n] of porCuenta) {
+      if (n > mejorConteo) {
+        mejorCuenta = cuenta;
+        mejorConteo = n;
+      }
+    }
+    if (mejorCuenta) resultado.set(terceroId, mejorCuenta);
   }
   return resultado;
 }

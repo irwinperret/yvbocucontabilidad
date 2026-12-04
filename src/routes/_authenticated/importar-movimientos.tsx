@@ -40,6 +40,7 @@ import {
   proveedorAliasDeMemo,
   buscarTerceroPorNombre,
   calcularProveedoresSiempreStandAlone,
+  cuentaFrecuentePorProveedor,
   monedaBase,
   limpiarReferencia,
   marcarEstadoConciliacion,
@@ -135,6 +136,11 @@ type Match = {
   selected: boolean;
   montoBs: number;
   cuentaCodigo: string | null;
+  /** La cuenta se rellenó sola porque el memo pareó con un proveedor cuyo
+   * historial de conciliación es 100% "gasto directo" (nunca pareado a
+   * factura): no hace falta que el usuario escoja cuenta ni confirme nada,
+   * la fila queda lista para importar directo como stand-alone. */
+  standAloneAutoDetectado?: boolean;
   duplicado: boolean;
   /** Duplicado cuya cuenta sugerida en el archivo difiere de la ya guardada:
    * en vez de importarse de nuevo, se ofrece actualizar la cuenta existente. */
@@ -312,6 +318,60 @@ function ImportarMovimientosInner() {
   const cuentaDesdeCategoria = (categoria: string): string | null => {
     const key = String(categoria ?? "").trim().toUpperCase();
     return CATEGORIA_CUENTA[key] ?? null;
+  };
+
+  /**
+   * Catálogo de terceros + qué proveedores ya tienen al menos una factura
+   * registrada + qué proveedores han terminado SIEMPRE como "Gasto
+   * Stand-Alone" según el historial real de conciliación (nunca pareados a
+   * factura), junto con la cuenta contable que más se repite en ese
+   * historial para cada uno de esos proveedores. Se usa tanto al leer el
+   * archivo (para sugerir la cuenta y dejar el movimiento listo para
+   * importar sin esperar que alguien la escoja a mano) como al confirmar la
+   * importación (para marcarlo "gasto_directo" sin pedir confirmación
+   * aparte) -- una sola fuente para que los dos momentos coincidan siempre
+   * en el mismo criterio.
+   */
+  const cargarDatosProveedorStandAlone = async () => {
+    const { data: tercerosCat } = await supabase.from("terceros").select("id, razon_social");
+    const tercerosRef = (tercerosCat ?? []).map((t: any) => ({ id: t.id, nombre: t.razon_social as string }));
+
+    // Proveedores que ya tienen al menos una factura registrada: si el memo
+    // deduce uno de estos, no se marca "gasto directo" automáticamente (ni
+    // siquiera por BONO u otra palabra clave) — es más probable que el
+    // movimiento esté esperando parear con una factura real de ese proveedor
+    // que ser un gasto genuinamente sin soporte.
+    const { data: cxpProveedores } = await supabase.from("cuentas_por_pagar").select("tercero_id").not("tercero_id", "is", null);
+    const proveedoresConFactura = new Set((cxpProveedores ?? []).map((c: any) => c.tercero_id));
+
+    // Proveedores que, según la DATA (no una lista a mano), SIEMPRE han
+    // terminado como "Gasto Stand-Alone (sin factura)": se aprende del
+    // historial real de conciliación en vez de depender de mantener
+    // NOMBRES_GASTO_DIRECTO_FORZADO al día cada vez que aparece un proveedor
+    // nuevo con ese mismo patrón. Ver calcularProveedoresSiempreStandAlone.
+    const { fetchAllRows: fetchAllRowsHistorial } = await import("@/lib/fetch-all");
+    const [bankTxConProveedor, estadosConciliacion] = await Promise.all([
+      fetchAllRowsHistorial<any>((from, to) =>
+        supabase.from("transacciones").select("id, tercero_id, cuenta_codigo").not("tercero_id", "is", null).like("referencia", "BANK:%").range(from, to),
+      ),
+      fetchAllRowsHistorial<any>((from, to) =>
+        (supabase.from as any)("conciliacion_bancaria").select("transaccion_bancaria_id, estado, transaccion_factura_id").range(from, to),
+      ),
+    ]);
+    const estadoPorTx = new Map((estadosConciliacion ?? []).map((e: any) => [e.transaccion_bancaria_id, e]));
+    const historialConciliacion = (bankTxConProveedor ?? []).map((t: any) => {
+      const e = estadoPorTx.get(t.id);
+      return {
+        tercero_id: t.tercero_id,
+        cuenta_codigo: t.cuenta_codigo ?? null,
+        estado: e?.estado ?? null,
+        transaccion_factura_id: e?.transaccion_factura_id ?? null,
+      };
+    });
+    const proveedoresSiempreStandAlone = calcularProveedoresSiempreStandAlone(historialConciliacion);
+    const cuentaPorProveedorStandAlone = cuentaFrecuentePorProveedor(historialConciliacion);
+
+    return { tercerosRef, proveedoresConFactura, proveedoresSiempreStandAlone, cuentaPorProveedorStandAlone };
   };
 
   const onFile = async (file: File) => {
@@ -503,8 +563,35 @@ function ImportarMovimientosInner() {
       }
       const vistas = new Set<string>();
 
+      // Proveedores que la data dice que siempre terminan como "Gasto
+      // Stand-Alone (sin factura)" + la cuenta que más se repite en su
+      // historial: si el Excel no trajo cuenta sugerida para esta fila pero
+      // el memo pareja con uno de estos proveedores, se rellena sola con esa
+      // cuenta en vez de dejar la fila "Sin cuenta contable" esperando que
+      // alguien la complete a mano -- ver cargarDatosProveedorStandAlone.
+      const { proveedorDeMemo } = await import("@/lib/conciliacion-matching");
+      const {
+        tercerosRef: tercerosRefStandAlone,
+        proveedoresSiempreStandAlone,
+        cuentaPorProveedorStandAlone,
+      } = await cargarDatosProveedorStandAlone();
+
       const initialMatches: Match[] = parsed.map((bankRow, i) => {
-        const cuentaCodigo = cuentaPorFila[i] ?? null;
+        let cuentaCodigo = cuentaPorFila[i] ?? null;
+        let standAloneAutoDetectado = false;
+        if (!cuentaCodigo) {
+          const aliasProveedor = proveedorAliasDeMemo(bankRow.concepto);
+          const provAdivinado =
+            (aliasProveedor && buscarTerceroPorNombre(aliasProveedor, tercerosRefStandAlone)) ||
+            proveedorDeMemo(bankRow.concepto, tercerosRefStandAlone);
+          if (provAdivinado && proveedoresSiempreStandAlone.has(provAdivinado.id)) {
+            const cuentaSugerida = cuentaPorProveedorStandAlone.get(provAdivinado.id);
+            if (cuentaSugerida) {
+              cuentaCodigo = cuentaSugerida;
+              standAloneAutoDetectado = true;
+            }
+          }
+        }
         const noAplica =
           !requiereCxP(bankRow.categoria) &&
           (cuentaSinFactura(cuentaCodigo) || cuentaServicio(cuentaCodigo));
@@ -577,6 +664,7 @@ function ImportarMovimientosInner() {
           selected: duplicadoActualizable || (!duplicado && !cambio && (auto.length > 0 || !!cuentaCodigo)),
           montoBs: Math.abs(bankRow.montoBs || bankRow.montoUsd),
           cuentaCodigo,
+          standAloneAutoDetectado,
           duplicado,
           duplicadoActualizable,
           existenteId: existente?.id ?? null,
@@ -888,39 +976,14 @@ function ImportarMovimientosInner() {
     const reclasificacionesLote: ResultadoReclasificacion[] = [];
 
     // Catálogo de proveedores para adivinar el tercero de los movimientos
-    // sin factura (evita filas "en blanco" en la tabla de compras del mes).
+    // sin factura (evita filas "en blanco" en la tabla de compras del mes),
+    // + qué proveedores ya tienen factura + qué proveedores siempre han
+    // terminado como "Gasto Stand-Alone" según la data real -- misma fuente
+    // que se consultó al leer el archivo, para que la decisión de acá
+    // coincida siempre con lo que ya se mostró en la tabla de previsualización.
     const { proveedorDeMemo } = await import("@/lib/conciliacion-matching");
-    const { data: tercerosCat } = await supabase.from("terceros").select("id, razon_social");
-    const tercerosRef = (tercerosCat ?? []).map((t: any) => ({ id: t.id, nombre: t.razon_social as string }));
-
-    // Proveedores que ya tienen al menos una factura registrada: si el memo
-    // deduce uno de estos, no se marca "gasto directo" automáticamente (ni
-    // siquiera por BONO u otra palabra clave) — es más probable que el
-    // movimiento esté esperando parear con una factura real de ese proveedor
-    // que ser un gasto genuinamente sin soporte.
-    const { data: cxpProveedores } = await supabase.from("cuentas_por_pagar").select("tercero_id").not("tercero_id", "is", null);
-    const proveedoresConFactura = new Set((cxpProveedores ?? []).map((c: any) => c.tercero_id));
-
-    // Proveedores que, según la DATA (no una lista a mano), SIEMPRE han
-    // terminado como "Gasto Stand-Alone (sin factura)": se aprende del
-    // historial real de conciliación en vez de depender de mantener
-    // NOMBRES_GASTO_DIRECTO_FORZADO al día cada vez que aparece un proveedor
-    // nuevo con ese mismo patrón. Ver calcularProveedoresSiempreStandAlone.
-    const { fetchAllRows: fetchAllRowsHistorial } = await import("@/lib/fetch-all");
-    const [bankTxConProveedor, estadosConciliacion] = await Promise.all([
-      fetchAllRowsHistorial<any>((from, to) =>
-        supabase.from("transacciones").select("id, tercero_id").not("tercero_id", "is", null).like("referencia", "BANK:%").range(from, to),
-      ),
-      fetchAllRowsHistorial<any>((from, to) =>
-        (supabase.from as any)("conciliacion_bancaria").select("transaccion_bancaria_id, estado, transaccion_factura_id").range(from, to),
-      ),
-    ]);
-    const estadoPorTx = new Map((estadosConciliacion ?? []).map((e: any) => [e.transaccion_bancaria_id, e]));
-    const historialConciliacion = (bankTxConProveedor ?? []).map((t: any) => {
-      const e = estadoPorTx.get(t.id);
-      return { tercero_id: t.tercero_id, estado: e?.estado ?? null, transaccion_factura_id: e?.transaccion_factura_id ?? null };
-    });
-    const proveedoresSiempreStandAlone = calcularProveedoresSiempreStandAlone(historialConciliacion);
+    const { tercerosRef, proveedoresConFactura, proveedoresSiempreStandAlone } =
+      await cargarDatosProveedorStandAlone();
 
     const facturaDeMemo = (texto: string) => {
       const t = String(texto ?? "").toUpperCase();
@@ -1638,6 +1701,14 @@ function ImportarMovimientosInner() {
                           {!m.duplicado && m.cxps.length === 0 && requiereCxP(m.bankRow.categoria) && (
                             <Badge className="text-[9px] px-1 py-0 bg-blue-600 text-white hover:bg-blue-600">
                               Requiere emparejamiento con CxP
+                            </Badge>
+                          )}
+                          {!m.duplicado && m.standAloneAutoDetectado && (
+                            <Badge
+                              className="text-[9px] px-1 py-0 bg-emerald-600 text-white hover:bg-emerald-600"
+                              title={`Proveedor identificado por el memo: todo su historial de conciliación es "gasto directo", así que se rellenó la cuenta ${m.cuentaCodigo} sola y la fila queda lista para importar sin pedir confirmación.`}
+                            >
+                              Proveedor stand-alone (auto) · cuenta {m.cuentaCodigo}
                             </Badge>
                           )}
                           {!m.duplicado && m.cxps.length === 0 && m.cuentaCodigo && noAplicaFactura(m) && (
