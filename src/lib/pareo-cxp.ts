@@ -73,15 +73,20 @@ export async function sincronizarCxpDesdeVinculos(facturaId: string): Promise<vo
     .in("estado", ["pareado", "parcial"]);
 
   let aplicadoUsdBcv = 0;
+  // Lote de importación del primer movimiento vinculado que venga de una
+  // importación rastreada -- se usa más abajo para poder revertir el cambio
+  // si esa importación se deshace más adelante (ver revertFields).
+  let movImportBatchId: string | null = null;
   for (const v of vinculos ?? []) {
     const { data: mov } = await supabase
       .from("transacciones")
-      .select("monto_bs, tasa_bcv")
+      .select("monto_bs, tasa_bcv, import_batch_id")
       .eq("id", (v as any).transaccion_bancaria_id)
       .maybeSingle();
     if (!mov) continue;
     const tasa = Number((mov as any).tasa_bcv) || 0;
     if (tasa > 0) aplicadoUsdBcv += Math.abs(Number((mov as any).monto_bs) || 0) / tasa;
+    if (!movImportBatchId && (mov as any).import_batch_id) movImportBatchId = (mov as any).import_batch_id;
   }
   // Un monto "solventado manualmente" (factura vieja que se sabe pagada,
   // parcial o totalmente, sin movimiento bancario encontrado) se suma como
@@ -93,11 +98,32 @@ export async function sincronizarCxpDesdeVinculos(facturaId: string): Promise<vo
   const tasaFactura = tasaBcvFactura(cxp);
   const saldada = pendienteUsd <= 0.01;
 
+  // Si el movimiento que terminó de cuadrar (o abonar) esta factura viene de
+  // una importación rastreada, se anota para que revertir ESA importación
+  // más adelante la devuelva a su estado anterior -- igual que ya hace el
+  // importador masivo de movimientos al pagar una CxP (ver
+  // importar-movimientos.tsx). Antes este camino -- pareo por vínculo, sin
+  // crear un pago 8.2 nuevo -- nunca lo anotaba, así que revertir la
+  // importación original del movimiento dejaba la factura "pagada" para
+  // siempre, sin ningún movimiento real que lo respalde.
+  const revertFields = movImportBatchId
+    ? {
+        revert_batch_id: (cxp as any).revert_batch_id ?? movImportBatchId,
+        revert_estado_anterior: (cxp as any).revert_estado_anterior ?? (cxp as any).estado ?? "pendiente",
+        revert_pendiente_bs_anterior:
+          (cxp as any).revert_pendiente_bs_anterior ?? (cxp as any).monto_pendiente_bs ?? (cxp as any).monto_bs,
+        revert_pendiente_usd_bcv_anterior:
+          (cxp as any).revert_pendiente_usd_bcv_anterior ?? (cxp as any).monto_pendiente_usd_bcv ?? (cxp as any).usd_bcv_factura,
+        revert_pagada_at_anterior: (cxp as any).revert_pagada_at_anterior ?? (cxp as any).pagada_at ?? null,
+      }
+    : {};
+
   await supabase
     .from("cuentas_por_pagar")
     .update(
       saldada
         ? {
+            ...revertFields,
             estado: "pagada",
             pagada_at: new Date().toISOString(),
             monto_pendiente_bs: 0,
@@ -107,6 +133,7 @@ export async function sincronizarCxpDesdeVinculos(facturaId: string): Promise<vo
             en_espera_en: null,
           }
         : {
+            ...revertFields,
             estado: aplicadoUsdBcv > 0.01 ? "parcial" : "pendiente",
             pagada_at: null,
             monto_pendiente_usd_bcv: pendienteUsd,
@@ -234,11 +261,30 @@ export async function aplicarPareoCxp(args: {
     const saldada = saldaCompleta || usdRestante <= 0.01;
     if (!saldada) quedoPendiente = true;
 
+    // Si el movimiento que se está pareando viene de una importación
+    // rastreada, se anota para poder revertirlo si esa importación se
+    // deshace más adelante -- igual que hace el importador masivo. Antes el
+    // pareo manual nunca lo anotaba, así que revertir la importación
+    // original del movimiento dejaba la factura "pagada" para siempre, sin
+    // ningún movimiento real que lo respalde (el pago 8.2 creado aquí arriba
+    // no se borra solo porque no pertenece a ningún import_batch_id).
+    const revertFields = mov.import_batch_id
+      ? {
+          revert_batch_id: (c as any).revert_batch_id ?? mov.import_batch_id,
+          revert_estado_anterior: (c as any).revert_estado_anterior ?? c.estado ?? "pendiente",
+          revert_pendiente_bs_anterior: (c as any).revert_pendiente_bs_anterior ?? c.monto_pendiente_bs ?? c.monto_bs,
+          revert_pendiente_usd_bcv_anterior:
+            (c as any).revert_pendiente_usd_bcv_anterior ?? c.monto_pendiente_usd_bcv ?? c.usd_bcv_factura,
+          revert_pagada_at_anterior: (c as any).revert_pagada_at_anterior ?? c.pagada_at ?? null,
+        }
+      : {};
+
     await supabase
       .from("cuentas_por_pagar")
       .update(
         saldada
           ? {
+              ...revertFields,
               estado: "pagada",
               pagada_at: new Date().toISOString(),
               monto_pendiente_bs: 0,
@@ -250,6 +296,7 @@ export async function aplicarPareoCxp(args: {
               en_espera_en: null,
             }
           : {
+              ...revertFields,
               estado: "parcial",
               monto_pendiente_usd_bcv: usdRestante,
               monto_pendiente_bs: +(usdRestante * (tasaBcvFactura(c) || tasaBcv)).toFixed(2),
@@ -402,7 +449,7 @@ export async function restaurarCxp(c: any, usdRestaurar: number) {
 }
 
 /** Aplica un monto en USD BCV a una CxP (al asignar un pago). */
-async function aplicarUsdACxp(c: any, usdAplicar: number, tasaPago: number) {
+async function aplicarUsdACxp(c: any, usdAplicar: number, tasaPago: number, movImportBatchId?: string | null) {
   const pend = pendienteUsdBcv(c);
   const aplicado = Math.min(pend, usdAplicar);
   let nuevo = +Math.max(0, pend - aplicado).toFixed(2);
@@ -410,9 +457,23 @@ async function aplicarUsdACxp(c: any, usdAplicar: number, tasaPago: number) {
   const pagadoBs = aplicado * (tasaPago || 1);
   if (nuevo > 0 && dentroDeTolerancia(pagadoBs - deudaBs, deudaBs)) nuevo = 0;
   const tasaF = tasaBcvFactura(c) || tasaPago || 1;
+  // Igual que en aplicarPareoCxp / sincronizarCxpDesdeVinculos: si el pago
+  // directo reasignado viene de una importación rastreada, se anota para
+  // poder revertirlo si esa importación se deshace más adelante.
+  const revertFields = movImportBatchId
+    ? {
+        revert_batch_id: (c as any).revert_batch_id ?? movImportBatchId,
+        revert_estado_anterior: (c as any).revert_estado_anterior ?? c.estado ?? "pendiente",
+        revert_pendiente_bs_anterior: (c as any).revert_pendiente_bs_anterior ?? c.monto_pendiente_bs ?? c.monto_bs,
+        revert_pendiente_usd_bcv_anterior:
+          (c as any).revert_pendiente_usd_bcv_anterior ?? c.monto_pendiente_usd_bcv ?? c.usd_bcv_factura,
+        revert_pagada_at_anterior: (c as any).revert_pagada_at_anterior ?? c.pagada_at ?? null,
+      }
+    : {};
   await supabase
     .from("cuentas_por_pagar")
     .update({
+      ...revertFields,
       estado: nuevo <= 0.01 ? "pagada" : "parcial",
       pagada_at: nuevo <= 0.01 ? new Date().toISOString() : null,
       monto_pendiente_usd_bcv: nuevo,
@@ -488,7 +549,7 @@ export async function reasignarPagoDirecto(args: {
       const pend = pendienteUsdBcv(c);
       const aplicar = Math.min(pend, restante);
       if (aplicar > 0.01) {
-        await aplicarUsdACxp(c, aplicar, tasaPago);
+        await aplicarUsdACxp(c, aplicar, tasaPago, mov.import_batch_id ?? null);
         restante = +(restante - aplicar).toFixed(2);
       }
     }
