@@ -5,7 +5,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +15,7 @@ import { numFromCell, parseDateCell, readSheetAOA } from "@/lib/xetux-parse";
 import { toast } from "sonner";
 import { crearBatch, cerrarBatch, type BatchHandle } from "@/lib/import-batches";
 import { ImportacionFallidasWizard, type FilaFallida } from "@/components/importacion-fallidas-wizard";
+import { FileDropInput } from "@/components/file-drop-input";
 import { tasaBcvQuery } from "@/lib/tasas";
 
 export const Route = createFileRoute("/_authenticated/importar-ventas")({
@@ -788,8 +788,11 @@ function ImportarVentasPage() {
         <CardHeader><CardTitle className="text-base">1. Archivo</CardTitle></CardHeader>
         <CardContent className="space-y-2">
           <Label>Reporte Xetux (.xlsx / .xls)</Label>
-          <Input type="file" accept=".xlsx,.xls,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); }} />
-          {fileName && <div className="text-xs text-muted-foreground mt-1">{fileName}</div>}
+          <FileDropInput
+            accept=".xlsx,.xls,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            onFile={onFile}
+            fileName={fileName}
+          />
           <div className="text-xs text-muted-foreground space-y-1 mt-1">
             <div>El centro de costo se asigna automáticamente por número de factura: <span className="font-mono">&gt;= 11000 → YV</span>, <span className="font-mono">&lt; 11000 → Bocú</span>.</div>
             <div>Las filas <span className="font-semibold">sin factura pero con N° de orden</span> se asignan a <span className="font-mono">Bocú</span> y se clasifican por la columna B: <span className="font-mono">"desc*" → Descuento (1.6)</span>, <span className="font-mono">"Nota de Crédito" → NC (1.7)</span>, resto → <span className="font-mono">POR DETERMINAR</span> (off-balance).</div>

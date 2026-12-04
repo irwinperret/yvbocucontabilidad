@@ -5,7 +5,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -17,6 +16,7 @@ import { toast } from "sonner";
 import { MesCerradoProvider, useMesCerradoGuard } from "@/lib/mes-cerrado-guard";
 import { crearBatch, cerrarBatch, type BatchHandle } from "@/lib/import-batches";
 import { ImportacionFallidasWizard, type FilaFallida } from "@/components/importacion-fallidas-wizard";
+import { FileDropInput } from "@/components/file-drop-input";
 import { tasaBcvQuery } from "@/lib/tasas";
 import { obtenerOCrearCandidato, normalizarNombreCandidato } from "@/lib/proveedores-candidatos";
 
@@ -586,12 +586,11 @@ function ImportarComprasInner() {
         <CardHeader><CardTitle className="text-base">1. Archivo</CardTitle></CardHeader>
         <CardContent className="space-y-2">
           <Label>Reporte Xetux — Lista de Facturas (.xlsx / .xls)</Label>
-          <Input
-            type="file"
+          <FileDropInput
             accept=".xlsx,.xls,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); }}
+            onFile={onFile}
+            fileName={fileName}
           />
-          {fileName && <div className="text-xs text-muted-foreground mt-1">{fileName}</div>}
         </CardContent>
       </Card>
 

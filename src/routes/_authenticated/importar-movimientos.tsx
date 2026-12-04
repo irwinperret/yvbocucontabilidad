@@ -15,6 +15,7 @@ import { fmtBs, fmtUsd, fmtDate } from "@/lib/format";
 import { ordenarPorCodigo } from "@/lib/account-helpers";
 import { toast } from "sonner";
 import { readSheetAOASmart, numFromCell, parseDateCell } from "@/lib/xetux-parse";
+import { FileDropInput } from "@/components/file-drop-input";
 import { MesCerradoProvider, useMesCerradoGuard } from "@/lib/mes-cerrado-guard";
 import { logAudit } from "@/lib/audit";
 import { crearBatch, cerrarBatch, type BatchHandle } from "@/lib/import-batches";
@@ -1452,12 +1453,11 @@ function ImportarMovimientosInner() {
         <CardHeader><CardTitle className="text-base">1. Archivo</CardTitle></CardHeader>
         <CardContent className="space-y-2">
           <Label>Reporte de movimientos bancarios (.xlsx / .xls)</Label>
-          <Input
-            type="file"
+          <FileDropInput
             accept=".xlsx,.xls,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); }}
+            onFile={onFile}
+            fileName={fileName}
           />
-          {fileName && <div className="text-xs text-muted-foreground mt-1">{fileName}</div>}
         </CardContent>
       </Card>
 

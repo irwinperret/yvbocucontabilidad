@@ -5,7 +5,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -18,6 +17,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { AlertTriangle } from "lucide-react";
+import { FileDropInput } from "@/components/file-drop-input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { numFromCell, parseDateCell } from "@/lib/xetux-parse";
@@ -283,11 +283,11 @@ function ImportarAjustesPage() {
       <Card>
         <CardHeader><CardTitle className="text-base">1 · Archivo</CardTitle></CardHeader>
         <CardContent className="space-y-2">
-          <Input
-            key={inputKey}
-            type="file"
+          <FileDropInput
+            inputKey={inputKey}
             accept=".xlsx,.xls"
-            onChange={(e) => onFile(e.target.files?.[0] ?? null)}
+            onFile={onFile}
+            fileName={file?.name}
             disabled={cargando || importando}
           />
           <div className="flex items-center justify-between border rounded p-2">
